@@ -2,6 +2,7 @@ package com.cleanyourtv.launcher;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Context;
 import android.content.DialogInterface;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -18,6 +19,8 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.animation.DecelerateInterpolator;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -40,6 +43,8 @@ public class MainActivity extends Activity implements SettingsOverlay.Listener {
     private static final int ZONE_APPS = 0;
     private static final int ZONE_NAV = 1;
 
+    private static final int SEARCH_COLS = 5;
+
     private static final String[] NAV_IDS = {
             "home", "clean", "inputs", "wifi", "search", "settings", "account"
     };
@@ -51,17 +56,33 @@ public class MainActivity extends Activity implements SettingsOverlay.Listener {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final DecelerateInterpolator ps5Ease = new DecelerateInterpolator(2.2f);
 
+    // Capas principales
     private FrameLayout rootLayout;
     private Ps5BackgroundView bgView;
     private FrameLayout homeLayer;
     private FrameLayout accountsLayer;
     private SettingsOverlay settingsOverlay;
 
+    // Buscador estilo PS5
+    private FrameLayout searchBackdrop;
+    private LinearLayout searchInputBox;
+    private EditText searchInput;
+    private ScrollView searchScroll;
+    private LinearLayout searchGridContainer;
+    private boolean isSearchOpen = false;
+    private boolean searchFocusOnInput = true;
+    private int searchSelectedIdx = 0;
+    private final List<LauncherState.AppItem> searchMatches = new ArrayList<>();
+    private final List<View> searchTileViews = new ArrayList<>();
+    private final List<View> searchRowViews = new ArrayList<>();
+
+    // Pantalla de cuentas
     private TextView accountsClockTv;
     private LinearLayout profilesRow;
     private final List<View> profileViews = new ArrayList<>();
     private int profileFocusIdx = 0;
 
+    // Pantalla principal (Home)
     private TextView mainClockTv;
     private LinearLayout navBarRow;
     private final List<View> navViews = new ArrayList<>();
@@ -77,9 +98,11 @@ public class MainActivity extends Activity implements SettingsOverlay.Listener {
     private TextView activeTitleTv;
     private TextView activeSubTv;
 
+    // Toast flotante
     private TextView toastTv;
     private Runnable hideToastRunnable;
 
+    // Estado de navegación
     private int screenMode = MODE_ACCOUNTS;
     private int focusZone = ZONE_APPS;
     private int selectedAppIdx = 0;
@@ -106,22 +129,32 @@ public class MainActivity extends Activity implements SettingsOverlay.Listener {
         rootLayout.setClipChildren(false);
         rootLayout.setClipToPadding(false);
 
+        // 1. Fondo nativo PS5
         bgView = new Ps5BackgroundView(this);
         rootLayout.addView(bgView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        // 2. Interfaz principal (Home)
         buildHomeLayer();
         rootLayout.addView(homeLayer, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        // 3. Pantalla de perfiles estilo PS5
         buildAccountsLayer();
         rootLayout.addView(accountsLayer, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        // 4. Overlay de Configuración y Clean Your TV
         settingsOverlay = new SettingsOverlay(this, state, this);
         rootLayout.addView(settingsOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        // 5. Overlay de Buscador estilo PS5
+        buildSearchOverlay();
+        rootLayout.addView(searchBackdrop, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // 6. Toast flotante
         buildToastView();
         rootLayout.addView(toastTv);
 
@@ -144,7 +177,7 @@ public class MainActivity extends Activity implements SettingsOverlay.Listener {
     protected void onResume() {
         super.onResume();
         enableFullscreen();
-        if (bgView != null && !settingsOverlay.isOpen()) {
+        if (bgView != null && !settingsOverlay.isOpen() && !isSearchOpen) {
             bgView.setPaused(false);
         }
         int prevCount = state.allInstalledApps.size();
@@ -189,6 +222,9 @@ public class MainActivity extends Activity implements SettingsOverlay.Listener {
         return state.dp(v);
     }
 
+    /* =========================================================
+       1. PANTALLA PRINCIPAL (HOME PS5)
+    ========================================================= */
     private void buildHomeLayer() {
         homeLayer = new FrameLayout(this);
         homeLayer.setClipChildren(false);
@@ -272,7 +308,7 @@ public class MainActivity extends Activity implements SettingsOverlay.Listener {
         activeMetaBox.addView(titleRow);
 
         activeSubTv = new TextView(this);
-        activeSubTv.setText("Presiona OK para abrir  \u2022  \u2191 Men\u00fa superior");
+        activeSubTv.setText("Presiona OK para abrir  •  ↑ Menú superior");
         activeSubTv.setTextColor(0xAAFFFFFF);
         activeSubTv.setTextSize(12);
         LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
@@ -361,9 +397,14 @@ public class MainActivity extends Activity implements SettingsOverlay.Listener {
         }
     }
 
+    /* =========================================================
+       2. PANTALLA DE PERFILES (CON MARGEN EXTRA PARA NO CORTAR EL CÍRCULO)
+    ========================================================= */
     private void buildAccountsLayer() {
         accountsLayer = new FrameLayout(this);
         accountsLayer.setBackground(LauncherState.makeGradientBg(0xFF0E1420, 0xFF05070B, 0));
+        accountsLayer.setClipChildren(false);
+        accountsLayer.setClipToPadding(false);
 
         accountsClockTv = new TextView(this);
         accountsClockTv.setTextColor(0xCCFFFFFF);
@@ -379,7 +420,9 @@ public class MainActivity extends Activity implements SettingsOverlay.Listener {
         LinearLayout centerBox = new LinearLayout(this);
         centerBox.setOrientation(LinearLayout.VERTICAL);
         centerBox.setGravity(Gravity.CENTER_HORIZONTAL);
-        centerBox.setPadding(dp(40), dp(20), dp(40), dp(20));
+        centerBox.setPadding(dp(40), dp(16), dp(40), dp(16));
+        centerBox.setClipChildren(false);
+        centerBox.setClipToPadding(false);
 
         TextView heading = new TextView(this);
         heading.setText("Bienvenido de nuevo");
@@ -389,25 +432,28 @@ public class MainActivity extends Activity implements SettingsOverlay.Listener {
         centerBox.addView(heading);
 
         TextView sub = new TextView(this);
-        sub.setText("\u00bfQui\u00e9n va a usar el televisor?");
+        sub.setText("¿Quién va a usar el televisor?");
         sub.setTextColor(0x99FFFFFF);
         sub.setTextSize(14);
         LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         subLp.topMargin = dp(6);
-        subLp.bottomMargin = dp(32);
+        subLp.bottomMargin = dp(12);
         centerBox.addView(sub, subLp);
 
         HorizontalScrollView scroll = new HorizontalScrollView(this);
         scroll.setHorizontalScrollBarEnabled(false);
+        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
         scroll.setClipChildren(false);
         scroll.setClipToPadding(false);
 
+        // Padding generoso arriba y abajo para que al escalar nunca se recorte el círculo
         profilesRow = new LinearLayout(this);
         profilesRow.setOrientation(LinearLayout.HORIZONTAL);
         profilesRow.setGravity(Gravity.CENTER);
-        profilesRow.setPadding(dp(16), dp(14), dp(16), dp(14));
+        profilesRow.setPadding(dp(24), dp(30), dp(24), dp(24));
         profilesRow.setClipChildren(false);
+        profilesRow.setClipToPadding(false);
         scroll.addView(profilesRow);
 
         centerBox.addView(scroll, new LinearLayout.LayoutParams(
@@ -419,7 +465,7 @@ public class MainActivity extends Activity implements SettingsOverlay.Listener {
         accountsLayer.addView(centerBox, cLp);
 
         TextView hint = new TextView(this);
-        hint.setText("\u2190 \u2192 Elegir perfil   \u2022   OK Entrar");
+        hint.setText("← → Elegir perfil   •   OK Entrar");
         hint.setTextColor(0x99FFFFFF);
         hint.setTextSize(12.5f);
         FrameLayout.LayoutParams hLp = new FrameLayout.LayoutParams(
@@ -430,6 +476,382 @@ public class MainActivity extends Activity implements SettingsOverlay.Listener {
         accountsLayer.addView(hint, hLp);
     }
 
+    /* =========================================================
+       3. BUSCADOR OSCURO ESTILO PS5 (SOLO APPS VISIBLES)
+    ========================================================= */
+    private void buildSearchOverlay() {
+        searchBackdrop = new FrameLayout(this);
+        searchBackdrop.setBackgroundColor(0xE805070C);
+        searchBackdrop.setVisibility(View.GONE);
+        searchBackdrop.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                closeSearchOverlay();
+            }
+        });
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(26), dp(22), dp(26), dp(20));
+        card.setBackground(LauncherState.makeRoundedBg(0xFF0E131E, 0x26FFFFFF, dp(1), dp(22)));
+        card.setClickable(true);
+
+        // Encabezado
+        LinearLayout headerRow = new LinearLayout(this);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView titleTv = new TextView(this);
+        titleTv.setText("Buscar en tus apps");
+        titleTv.setTextColor(Color.WHITE);
+        titleTv.setTextSize(19);
+        titleTv.setTypeface(Typeface.DEFAULT_BOLD);
+        headerRow.addView(titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView hintTv = new TextView(this);
+        hintTv.setText("OK: Escribir  •  ↓: Ver apps  •  Atrás: Cerrar");
+        hintTv.setTextColor(0x88FFFFFF);
+        hintTv.setTextSize(11.5f);
+        headerRow.addView(hintTv);
+
+        card.addView(headerRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Barra de texto
+        searchInputBox = new LinearLayout(this);
+        searchInputBox.setOrientation(LinearLayout.HORIZONTAL);
+        searchInputBox.setGravity(Gravity.CENTER_VERTICAL);
+        searchInputBox.setPadding(dp(16), dp(4), dp(16), dp(4));
+
+        searchInput = new EditText(this);
+        searchInput.setBackground(null);
+        searchInput.setTextColor(Color.WHITE);
+        searchInput.setHintTextColor(0x77FFFFFF);
+        searchInput.setHint("Escribe el nombre de la app...");
+        searchInput.setTextSize(15);
+        searchInput.setSingleLine(true);
+        searchInput.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        searchInput.setPadding(0, dp(8), 0, dp(8));
+
+        searchInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                if (isSearchOpen) refreshSearchResults();
+            }
+            @Override public void afterTextChanged(Editable s) {}
+        });
+
+        searchInput.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            @Override
+            public boolean onEditorAction(TextView v, int actionId, KeyEvent event) {
+                hideKeyboard();
+                if (!searchMatches.isEmpty()) {
+                    searchFocusOnInput = false;
+                    searchSelectedIdx = 0;
+                    updateSearchFocusVisuals();
+                }
+                return true;
+            }
+        });
+
+        searchInputBox.addView(searchInput, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout.LayoutParams boxLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        boxLp.topMargin = dp(14);
+        boxLp.bottomMargin = dp(16);
+        card.addView(searchInputBox, boxLp);
+
+        // Cuadrícula de resultados
+        searchScroll = new ScrollView(this);
+        searchScroll.setVerticalScrollBarEnabled(false);
+        searchGridContainer = new LinearLayout(this);
+        searchGridContainer.setOrientation(LinearLayout.VERTICAL);
+        searchScroll.addView(searchGridContainer, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        card.addView(searchScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(dp(760), dp(430));
+        cardLp.gravity = Gravity.CENTER;
+        searchBackdrop.addView(card, cardLp);
+    }
+
+    private void openSearchOverlay() {
+        isSearchOpen = true;
+        searchFocusOnInput = true;
+        searchSelectedIdx = 0;
+        searchInput.setText("");
+        searchBackdrop.setVisibility(View.VISIBLE);
+        searchBackdrop.setAlpha(0f);
+        searchBackdrop.animate().alpha(1f).setDuration(160).start();
+        refreshSearchResults();
+        updateSearchFocusVisuals();
+    }
+
+    private void closeSearchOverlay() {
+        hideKeyboard();
+        isSearchOpen = false;
+        searchBackdrop.setVisibility(View.GONE);
+        if (!settingsOverlay.isOpen()) {
+            bgView.setPaused(false);
+        }
+    }
+
+    private void refreshSearchResults() {
+        String q = searchInput.getText().toString().trim().toLowerCase(Locale.getDefault());
+        searchMatches.clear();
+        searchTileViews.clear();
+        searchRowViews.clear();
+        searchGridContainer.removeAllViews();
+
+        // Solo busca en las apps visibles (nunca muestra apps del sistema ocultas)
+        List<LauncherState.AppItem> source = state.getVisibleApps();
+        for (LauncherState.AppItem app : source) {
+            if (q.isEmpty() || app.name.toLowerCase(Locale.getDefault()).contains(q)) {
+                searchMatches.add(app);
+            }
+        }
+
+        if (searchMatches.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("No se encontraron apps con ese nombre");
+            empty.setTextColor(0x88FFFFFF);
+            empty.setTextSize(14);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(0, dp(48), 0, dp(48));
+            searchGridContainer.addView(empty, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            searchSelectedIdx = 0;
+            updateSearchFocusVisuals();
+            return;
+        }
+
+        int total = searchMatches.size();
+        for (int rowStart = 0; rowStart < total; rowStart += SEARCH_COLS) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setClipChildren(false);
+            row.setClipToPadding(false);
+
+            for (int col = 0; col < SEARCH_COLS; col++) {
+                final int idx = rowStart + col;
+                LinearLayout.LayoutParams cellLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                cellLp.setMargins(dp(5), dp(4), dp(5), dp(6));
+
+                if (idx < total) {
+                    final LauncherState.AppItem app = searchMatches.get(idx);
+
+                    LinearLayout tile = new LinearLayout(this);
+                    tile.setOrientation(LinearLayout.VERTICAL);
+                    tile.setGravity(Gravity.CENTER_HORIZONTAL);
+                    tile.setPadding(dp(8), dp(12), dp(8), dp(10));
+
+                    ImageView ico = new ImageView(this);
+                    ico.setImageDrawable(app.icon);
+                    ico.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                    LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(dp(48), dp(48));
+                    iLp.bottomMargin = dp(8);
+                    tile.addView(ico, iLp);
+
+                    TextView lbl = new TextView(this);
+                    lbl.setTag("lbl");
+                    lbl.setText(app.name);
+                    lbl.setTextSize(12);
+                    lbl.setTypeface(Typeface.DEFAULT_BOLD);
+                    lbl.setSingleLine(true);
+                    lbl.setEllipsize(TextUtils.TruncateAt.END);
+                    lbl.setGravity(Gravity.CENTER);
+                    tile.addView(lbl, new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                    tile.setOnClickListener(new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            launchFromSearch(app);
+                        }
+                    });
+
+                    row.addView(tile, cellLp);
+                    searchTileViews.add(tile);
+                } else {
+                    View spacer = new View(this);
+                    row.addView(spacer, cellLp);
+                }
+            }
+
+            searchGridContainer.addView(row, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            searchRowViews.add(row);
+        }
+
+        if (searchSelectedIdx >= searchMatches.size()) {
+            searchSelectedIdx = Math.max(0, searchMatches.size() - 1);
+        }
+        updateSearchFocusVisuals();
+    }
+
+    private void updateSearchFocusVisuals() {
+        searchInputBox.setBackground(LauncherState.makeRoundedBg(
+                searchFocusOnInput ? 0x22FFFFFF : 0x10FFFFFF,
+                searchFocusOnInput ? Color.WHITE : 0x24FFFFFF,
+                searchFocusOnInput ? dp(2) : dp(1),
+                dp(14)
+        ));
+
+        for (int i = 0; i < searchTileViews.size(); i++) {
+            View tile = searchTileViews.get(i);
+            boolean focused = (!searchFocusOnInput && i == searchSelectedIdx);
+
+            tile.setBackground(LauncherState.makeRoundedBg(
+                    focused ? Color.WHITE : 0x0EFFFFFF,
+                    focused ? Color.WHITE : 0x18FFFFFF,
+                    focused ? dp(2) : dp(1),
+                    dp(16)
+            ));
+            TextView lbl = tile.findViewWithTag("lbl");
+            if (lbl != null) {
+                lbl.setTextColor(focused ? 0xFF080B12 : Color.WHITE);
+            }
+            tile.setScaleX(focused ? 1.04f : 1f);
+            tile.setScaleY(focused ? 1.04f : 1f);
+        }
+
+        if (!searchFocusOnInput && !searchRowViews.isEmpty()) {
+            int rowIdx = searchSelectedIdx / SEARCH_COLS;
+            if (rowIdx >= 0 && rowIdx < searchRowViews.size()) {
+                final View targetRow = searchRowViews.get(rowIdx);
+                searchScroll.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        int top = targetRow.getTop();
+                        int bottom = targetRow.getBottom();
+                        int sy = searchScroll.getScrollY();
+                        int h = searchScroll.getHeight();
+                        if (top < sy) searchScroll.smoothScrollTo(0, Math.max(0, top - dp(8)));
+                        else if (bottom > sy + h) searchScroll.smoothScrollTo(0, bottom - h + dp(12));
+                    }
+                });
+            }
+        }
+    }
+
+    private void launchFromSearch(LauncherState.AppItem app) {
+        closeSearchOverlay();
+        state.playNavSound(1);
+        if (!state.launchApp(app.packageName)) {
+            showToast("No se pudo abrir " + app.name);
+        }
+    }
+
+    private void showKeyboard(View view) {
+        try {
+            view.requestFocus();
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) imm.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT);
+        } catch (Exception ignored) {}
+    }
+
+    private void hideKeyboard() {
+        try {
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null && searchInput != null) {
+                imm.hideSoftInputFromWindow(searchInput.getWindowToken(), 0);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private boolean handleSearchKeyEvent(KeyEvent event) {
+        int code = event.getKeyCode();
+
+        if (code == KeyEvent.KEYCODE_BACK) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                state.playNavSound(2);
+                closeSearchOverlay();
+            }
+            return true;
+        }
+
+        boolean isNavKey = (code == KeyEvent.KEYCODE_DPAD_UP
+                || code == KeyEvent.KEYCODE_DPAD_DOWN
+                || code == KeyEvent.KEYCODE_DPAD_LEFT
+                || code == KeyEvent.KEYCODE_DPAD_RIGHT
+                || code == KeyEvent.KEYCODE_DPAD_CENTER
+                || code == KeyEvent.KEYCODE_ENTER);
+
+        if (!isNavKey) {
+            return super.dispatchKeyEvent(event);
+        }
+
+        if (event.getAction() != KeyEvent.ACTION_DOWN) {
+            return true;
+        }
+
+        if (searchFocusOnInput) {
+            if (code == KeyEvent.KEYCODE_DPAD_DOWN && !searchMatches.isEmpty()) {
+                hideKeyboard();
+                searchFocusOnInput = false;
+                searchSelectedIdx = 0;
+                state.playNavSound(0);
+                updateSearchFocusVisuals();
+            } else if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
+                state.playNavSound(1);
+                showKeyboard(searchInput);
+            }
+            return true;
+        }
+
+        // Navegación dentro de la cuadrícula de apps
+        int total = searchMatches.size();
+        if (total == 0) {
+            searchFocusOnInput = true;
+            updateSearchFocusVisuals();
+            return true;
+        }
+
+        if (code == KeyEvent.KEYCODE_DPAD_RIGHT && searchSelectedIdx < total - 1) {
+            searchSelectedIdx++;
+            state.playNavSound(0);
+            updateSearchFocusVisuals();
+        } else if (code == KeyEvent.KEYCODE_DPAD_LEFT && searchSelectedIdx > 0) {
+            searchSelectedIdx--;
+            state.playNavSound(0);
+            updateSearchFocusVisuals();
+        } else if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
+            int next = searchSelectedIdx + SEARCH_COLS;
+            int currentRow = searchSelectedIdx / SEARCH_COLS;
+            int lastRow = (total - 1) / SEARCH_COLS;
+            if (next < total) {
+                searchSelectedIdx = next;
+                state.playNavSound(0);
+                updateSearchFocusVisuals();
+            } else if (currentRow < lastRow) {
+                searchSelectedIdx = total - 1;
+                state.playNavSound(0);
+                updateSearchFocusVisuals();
+            }
+        } else if (code == KeyEvent.KEYCODE_DPAD_UP) {
+            if (searchSelectedIdx < SEARCH_COLS) {
+                searchFocusOnInput = true;
+                state.playNavSound(0);
+                updateSearchFocusVisuals();
+            } else {
+                searchSelectedIdx -= SEARCH_COLS;
+                state.playNavSound(0);
+                updateSearchFocusVisuals();
+            }
+        } else if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
+            launchFromSearch(searchMatches.get(searchSelectedIdx));
+        }
+
+        return true;
+    }
+
+    /* =========================================================
+       4. TOAST, RELOJ Y PERFILES
+    ========================================================= */
     private void buildToastView() {
         toastTv = new TextView(this);
         toastTv.setTextColor(Color.WHITE);
@@ -488,7 +910,9 @@ public class MainActivity extends Activity implements SettingsOverlay.Listener {
             LinearLayout item = new LinearLayout(this);
             item.setOrientation(LinearLayout.VERTICAL);
             item.setGravity(Gravity.CENTER_HORIZONTAL);
+            item.setPadding(dp(6), dp(10), dp(6), dp(6));
             item.setClipChildren(false);
+            item.setClipToPadding(false);
 
             FrameLayout ring = new FrameLayout(this);
             ring.setTag("ring");
@@ -524,7 +948,7 @@ public class MainActivity extends Activity implements SettingsOverlay.Listener {
             item.addView(nameTv);
 
             TextView tagTv = new TextView(this);
-            tagTv.setText(isAdd ? "Nuevo perfil" : (prof.pin.isEmpty() ? prof.tag : prof.tag + " \u2022 PIN"));
+            tagTv.setText(isAdd ? "Nuevo perfil" : (prof.pin.isEmpty() ? prof.tag : prof.tag + " • PIN"));
             tagTv.setTextColor(0x99FFFFFF);
             tagTv.setTextSize(11.5f);
             item.addView(tagTv);
@@ -539,7 +963,7 @@ public class MainActivity extends Activity implements SettingsOverlay.Listener {
 
             LinearLayout.LayoutParams itemLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            itemLp.setMargins(dp(16), 0, dp(16), 0);
+            itemLp.setMargins(dp(14), 0, dp(14), 0);
             profilesRow.addView(item, itemLp);
             profileViews.add(item);
         }
@@ -587,7 +1011,7 @@ public class MainActivity extends Activity implements SettingsOverlay.Listener {
 
     private void askPinForProfile(final LauncherState.Profile profile) {
         final EditText input = new EditText(this);
-        input.setHint("PIN de 4 n\u00fameros");
+        input.setHint("PIN de 4 números");
         input.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(4)});
 
@@ -651,7 +1075,7 @@ public class MainActivity extends Activity implements SettingsOverlay.Listener {
                     handler.post(new Runnable() {
                         @Override
                         public void run() {
-                            showToast("Clean TV optimiz\u00f3 la memoria al iniciar");
+                            showToast("Clean TV optimizó la memoria al iniciar");
                         }
                     });
                 }
@@ -659,6 +1083,9 @@ public class MainActivity extends Activity implements SettingsOverlay.Listener {
         }
     }
 
+    /* =========================================================
+       5. CARRUSEL NATIVO A 60 FPS Y NAVEGACIÓN SUPERIOR
+    ========================================================= */
     private void rebuildAppsCarousel(boolean instant) {
         visibleApps = state.getVisibleApps();
         appsTrack.removeAllViews();
@@ -836,7 +1263,8 @@ public class MainActivity extends Activity implements SettingsOverlay.Listener {
         } else if ("wifi".equals(id)) {
             state.openSystemSettings("wifi");
         } else if ("search".equals(id)) {
-            openQuickSearchDialog();
+            bgView.setPaused(true);
+            openSearchOverlay();
         } else if ("settings".equals(id)) {
             bgView.setPaused(true);
             settingsOverlay.openSettings("sansui");
@@ -886,94 +1314,15 @@ public class MainActivity extends Activity implements SettingsOverlay.Listener {
                 .show();
     }
 
-    private void openQuickSearchDialog() {
-        LinearLayout container = new LinearLayout(this);
-        container.setOrientation(LinearLayout.VERTICAL);
-        container.setPadding(dp(20), dp(14), dp(20), dp(10));
-
-        final EditText searchInput = new EditText(this);
-        searchInput.setHint("Escribe el nombre de la app...");
-        searchInput.setSingleLine(true);
-        container.addView(searchInput);
-
-        ScrollView scroll = new ScrollView(this);
-        final LinearLayout resultsList = new LinearLayout(this);
-        resultsList.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(resultsList);
-        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(240));
-        sLp.topMargin = dp(10);
-        container.addView(scroll, sLp);
-
-        final AlertDialog dialog = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("Buscar app instalada")
-                .setView(container)
-                .setNegativeButton("Cerrar", null)
-                .create();
-
-        final Runnable refreshResults = new Runnable() {
-            @Override
-            public void run() {
-                String q = searchInput.getText().toString().trim().toLowerCase(Locale.getDefault());
-                resultsList.removeAllViews();
-
-                for (final LauncherState.AppItem app : state.allInstalledApps) {
-                    if (!q.isEmpty() && !app.name.toLowerCase(Locale.getDefault()).contains(q)) continue;
-
-                    LinearLayout row = new LinearLayout(MainActivity.this);
-                    row.setOrientation(LinearLayout.HORIZONTAL);
-                    row.setGravity(Gravity.CENTER_VERTICAL);
-                    row.setPadding(dp(10), dp(8), dp(10), dp(8));
-                    row.setFocusable(true);
-                    row.setClickable(true);
-
-                    ImageView ico = new ImageView(MainActivity.this);
-                    ico.setImageDrawable(app.icon);
-                    LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(dp(32), dp(32));
-                    iLp.rightMargin = dp(12);
-                    row.addView(ico, iLp);
-
-                    TextView lbl = new TextView(MainActivity.this);
-                    lbl.setText(app.name);
-                    lbl.setTextColor(Color.WHITE);
-                    lbl.setTextSize(14);
-                    row.addView(lbl);
-
-                    row.setOnFocusChangeListener(new View.OnFocusChangeListener() {
-                        @Override
-                        public void onFocusChange(View v, boolean hasFocus) {
-                            v.setBackground(hasFocus
-                                    ? LauncherState.makeRoundedBg(0x3338BDF8, 0xFF38BDF8, dp(1), dp(8))
-                                    : null);
-                        }
-                    });
-                    row.setOnClickListener(new View.OnClickListener() {
-                        @Override
-                        public void onClick(View v) {
-                            dialog.dismiss();
-                            state.playNavSound(1);
-                            state.launchApp(app.packageName);
-                        }
-                    });
-
-                    resultsList.addView(row, new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                }
-            }
-        };
-
-        searchInput.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { refreshResults.run(); }
-            @Override public void afterTextChanged(Editable s) {}
-        });
-
-        refreshResults.run();
-        dialog.show();
-    }
-
+    /* =========================================================
+       6. CONTROL REMOTO (D-PAD, OK, ATRÁS, MENÚ)
+    ========================================================= */
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (isSearchOpen) {
+            return handleSearchKeyEvent(event);
+        }
+
         if (event.getAction() != KeyEvent.ACTION_DOWN) {
             if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) return true;
             return super.dispatchKeyEvent(event);
@@ -1037,7 +1386,7 @@ public class MainActivity extends Activity implements SettingsOverlay.Listener {
                     finish();
                 } else {
                     lastBackPressMs = now;
-                    showToast("Presiona Atr\u00e1s otra vez para salir");
+                    showToast("Presiona Atrás otra vez para salir");
                 }
             }
             return true;
@@ -1078,6 +1427,9 @@ public class MainActivity extends Activity implements SettingsOverlay.Listener {
         return super.dispatchKeyEvent(event);
     }
 
+    /* =========================================================
+       7. CALLBACKS DE CONFIGURACIÓN Y TOAST
+    ========================================================= */
     @Override
     public void onVisualSettingsChanged() {
         applyVisualSettings();
